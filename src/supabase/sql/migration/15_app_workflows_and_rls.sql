@@ -8,7 +8,7 @@ CREATE INDEX IF NOT EXISTS notifications_receiver_created_idx ON public.notifica
 DELETE FROM public.car_images older USING public.car_images newer
 WHERE older.car_id = newer.car_id AND older.image_url = newer.image_url AND older.id > newer.id;
 WITH chosen_cover AS (
-  SELECT car_id, min(id) AS image_id FROM public.car_images
+  SELECT car_id, min(id::text)::uuid AS image_id FROM public.car_images
   WHERE is_primary GROUP BY car_id
 )
 UPDATE public.car_images image SET is_primary = (image.id = chosen_cover.image_id)

@@ -339,11 +339,19 @@ export default function CarDetailScreen() {
           </VStack>
 
           <HStack className="items-center mt-3 p-3 bg-background-50 rounded-xl border border-outline-100">
-            <Image
-              source={car.profiles?.avatar_url ? { uri: car.profiles.avatar_url } : undefined}
-              className="w-10 h-10 rounded-full bg-background-200"
-              alt="Owner"
-            />
+            {car.profiles?.avatar_url ? (
+  <Image
+    source={{ uri: car.profiles.avatar_url }}
+    className="w-10 h-10 rounded-full bg-background-200"
+    alt="Owner"
+  />
+) : (
+  <Box className="w-10 h-10 rounded-full bg-brand-100 items-center justify-center">
+    <Text className="text-brand-800 font-bold">
+      {(car.profiles?.full_name ?? '?').charAt(0).toUpperCase()}
+    </Text>
+  </Box>
+)}
             <VStack className="ml-3 flex-1">
               <Text className="text-[11px] text-typography-400">Listed by</Text>
               <Text className="text-[14px] font-bold text-typography-900">{car.profiles?.full_name}</Text>
