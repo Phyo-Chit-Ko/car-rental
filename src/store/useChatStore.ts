@@ -36,6 +36,8 @@ interface ChatState {
   setActivePartnerId: (partnerId: string | null) => void;
 }
 
+let nextMessagesChannelId = 0;
+
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
   messages: [],
@@ -160,12 +162,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   subscribeToMessages: (userId: string) => {
+    let isActive = true;
     const channel = supabase
-      .channel('messages-realtime')
+      .channel(`messages-realtime-${userId}-${++nextMessagesChannelId}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${userId}` },
         (payload) => {
+          if (!isActive) return;
           const message = payload.new as Message;
           get().addIncomingMessage(message);
           if (get().activePartnerId === message.sender_id) void get().markAsRead(userId, message.sender_id);
@@ -173,7 +177,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
       )
       .subscribe();
-    return () => supabase.removeChannel(channel);
+    return () => {
+      isActive = false;
+      void supabase.removeChannel(channel);
+    };
   },
 
   addIncomingMessage: (message: Message) => {
