@@ -1,10 +1,12 @@
 import { useAuthStore } from '@/store/useAuthStore';
+import { useChatStore } from '@/store/useChatStore';
 import { Stack, useRouter } from 'expo-router';
 import React, { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 
 export default function ProtectedLayout() {
   const { session, isLoading, profile, getIsProfileIncomplete } = useAuthStore();
+  const subscribeToMessages = useChatStore((state) => state.subscribeToMessages);
   const router = useRouter();
 
   useEffect(() => {
@@ -15,11 +17,16 @@ export default function ProtectedLayout() {
     } else if (getIsProfileIncomplete()) {
       router.replace('/auth/complete-profile');
     }
-  }, [session, isLoading, profile]);
+  }, [session, isLoading, profile, getIsProfileIncomplete, router]);
+
+  useEffect(() => {
+    if (!session?.user.id) return;
+    return subscribeToMessages(session.user.id);
+  }, [session?.user.id, subscribeToMessages]);
 
   if (isLoading || (session && profile === null)) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+      <View className="flex-1 items-center justify-center bg-white">
         <ActivityIndicator size="large" color="#16a8e3" />
       </View>
     );

@@ -1,5 +1,8 @@
+import { supabase } from '@/lib/supabase';
+import { useAuthStore } from '@/store/useAuthStore';
 import { useRouter } from 'expo-router';
-import { Pressable } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, Pressable } from 'react-native';
 import { Box } from '@/components/ui/box';
 import { VStack } from '@/components/ui/vstack';
 import { HStack } from '@/components/ui/hstack';
@@ -7,8 +10,31 @@ import { Text } from '@/components/ui/text';
 import { Image } from '@/components/ui/image';
 import { BookmarkIcon, StarIcon, CarIcon, UsersIcon } from 'lucide-react-native';
 
-export function CarListingCard({ car }: { car: any }) {
+export function CarListingCard({ car, layout = 'grid' }: { car: any; layout?: 'grid' | 'list' }) {
   const router = useRouter();
+  const userId = useAuthStore((state) => state.user?.id);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (userId && car?.id) {
+      void supabase.from('wishlist').select('id').eq('customer_id', userId).eq('car_id', car.id)
+        .maybeSingle().then(({ data }) => { if (active) setSaved(Boolean(data)); });
+    }
+    return () => { active = false; };
+  }, [car?.id, userId]);
+
+  const toggleSaved = async () => {
+    if (!userId) {
+      Alert.alert('Sign in required', 'Sign in to save cars to your wishlist.');
+      return;
+    }
+    const result = saved
+      ? await supabase.from('wishlist').delete().eq('customer_id', userId).eq('car_id', car.id)
+      : await supabase.from('wishlist').insert({ customer_id: userId, car_id: car.id });
+    if (result.error) Alert.alert('Unable to update wishlist', result.error.message);
+    else setSaved(!saved);
+  };
 
   const primaryImage = car?.car_images?.find((img: any) => img.is_primary)?.image_url 
                        || car?.car_images?.[0]?.image_url 
@@ -17,7 +43,7 @@ export function CarListingCard({ car }: { car: any }) {
   return (
     <Pressable 
       onPress={() => router.push(`/(protected)/car/${car.id}`)} 
-      className="w-[48%] bg-white rounded-[18px] border border-outline-100 shadow-[0_2px_8px_rgba(0,0,0,0.04)] mb-3 relative p-2"
+      className={`${layout === 'grid' ? 'w-[48%]' : 'w-full'} bg-white rounded-[18px] border border-outline-100 shadow-[0_2px_8px_rgba(0,0,0,0.04)] mb-3 relative p-2`}
     >
       <Box className="relative w-full overflow-hidden bg-transparent pt-1 pb-2">
         <HStack className="absolute top-0 left-0 right-0 z-10 justify-between items-start">
@@ -26,14 +52,16 @@ export function CarListingCard({ car }: { car: any }) {
              <Text className="text-[9px] font-extrabold ml-1 text-typography-900">4.9 <Text className="text-typography-400 font-medium">(48)</Text></Text>
            </HStack>
            
-           <Box className="bg-white rounded-md p-[4px] shadow-sm border border-brand-50">
-             <BookmarkIcon size={13} color="#16a8e3" />
-           </Box>
+           <Pressable onPress={(event) => { event.stopPropagation(); void toggleSaved(); }} hitSlop={8} accessibilityRole="button" accessibilityLabel={saved ? 'Remove from saved cars' : 'Save car'}>
+             <Box className="bg-white rounded-md p-[4px] shadow-sm border border-brand-50">
+               <BookmarkIcon size={13} color="#16a8e3" fill={saved ? '#16a8e3' : 'transparent'} />
+             </Box>
+           </Pressable>
         </HStack>
         
         <Image 
           source={{ uri: primaryImage }} 
-          className="w-full h-16 object-contain mt-5 mb-1 bg-transparent" 
+          className={`w-full ${layout === 'grid' ? 'h-16' : 'h-32'} object-contain mt-5 mb-1 bg-transparent`}
           alt="Car Snapshot" 
         />
       </Box>

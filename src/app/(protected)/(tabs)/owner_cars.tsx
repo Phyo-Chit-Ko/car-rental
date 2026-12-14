@@ -1,18 +1,11 @@
+import { imageExtension, uploadPickedImage } from '@/lib/storage';
 import { supabase } from '@/lib/supabase';
 import { useAuthStore } from '@/store/useAuthStore';
+import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
+  ActivityIndicator, Alert, Image, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, View,
 } from 'react-native';
 
 type Car = {
@@ -26,29 +19,11 @@ type Car = {
   description: string | null;
   seats: number | null;
   car_type: string | null;
+  car_images: { id: string; image_url: string; is_primary: boolean }[] | null;
 };
-
-type CarForm = {
-  brand: string;
-  model: string;
-  price_per_day: string;
-  location: string;
-  postal_code: string;
-  description: string;
-  seats: string;
-  car_type: string;
-};
-
-const EMPTY_FORM: CarForm = {
-  brand: '',
-  model: '',
-  price_per_day: '',
-  location: '',
-  postal_code: '',
-  description: '',
-  seats: '',
-  car_type: '',
-};
+type Form = { brand: string; model: string; price_per_day: string; location: string; postal_code: string; description: string; seats: string; car_type: string };
+const EMPTY: Form = { brand: '', model: '', price_per_day: '', location: '', postal_code: '', description: '', seats: '', car_type: '' };
+const input = 'mb-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-900';
 
 export default function OwnerCarsScreen() {
   const userId = useAuthStore((state) => state.user?.id);
@@ -56,62 +31,56 @@ export default function OwnerCarsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [editingCar, setEditingCar] = useState<Car | null>(null);
-  const [form, setForm] = useState<CarForm>(EMPTY_FORM);
+  const [error, setError] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [editing, setEditing] = useState<Car | null>(null);
+  const [form, setForm] = useState<Form>(EMPTY);
+  const [images, setImages] = useState<ImagePicker.ImagePickerAsset[]>([]);
+  const [coverSelection, setCoverSelection] = useState<string | null>(null);
 
-  const loadCars = useCallback(async () => {
+  const load = useCallback(async () => {
     if (!userId) {
       setError('Your account could not be identified. Please sign in again.');
       setLoading(false);
       setRefreshing(false);
       return;
     }
-
-    const { data, error: queryError } = await supabase
-      .from('cars')
-      .select('id, brand, model, price_per_day, status, location, postal_code, description, seats, car_type')
-      .eq('owner_id', userId)
-      .order('created_at', { ascending: false });
-
-    if (queryError) {
-      setError(`Could not load your cars: ${queryError.message}`);
-    } else {
-      setError(null);
-      setCars((data ?? []) as Car[]);
-    }
+    const { data, error: result } = await supabase.from('cars')
+      .select('id, brand, model, price_per_day, status, location, postal_code, description, seats, car_type, car_images(id, image_url, is_primary)')
+      .eq('owner_id', userId).order('created_at', { ascending: false });
+    setError(result?.message ?? '');
+    setCars((data ?? []) as Car[]);
     setLoading(false);
     setRefreshing(false);
   }, [userId]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadCars();
-  }, [loadCars]);
+    void load();
+  }, [load]);
 
-  const openNewCar = () => {
-    setEditingCar(null);
-    setForm(EMPTY_FORM);
-    setModalVisible(true);
+  const openNew = () => {
+    setEditing(null);
+    setForm(EMPTY);
+    setImages([]);
+    setCoverSelection(null);
+    setVisible(true);
   };
-
-  const openEditCar = (car: Car) => {
-    setEditingCar(car);
+  const openEdit = (car: Car) => {
+    setEditing(car);
+    setImages([]);
+    const cover = car.car_images?.find((image) => image.is_primary) ?? car.car_images?.[0];
+    setCoverSelection(cover ? `existing:${cover.id}` : null);
     setForm({
-      brand: car.brand,
-      model: car.model,
-      price_per_day: String(car.price_per_day),
-      location: car.location,
-      postal_code: car.postal_code ?? '',
-      description: car.description ?? '',
-      seats: car.seats ? String(car.seats) : '',
-      car_type: car.car_type ?? '',
+      brand: car.brand, model: car.model, price_per_day: String(car.price_per_day), location: car.location,
+      postal_code: car.postal_code ?? '', description: car.description ?? '',
+      seats: car.seats ? String(car.seats) : '', car_type: car.car_type ?? '',
     });
-    setModalVisible(true);
+    setVisible(true);
   };
+  const set = (key: keyof Form, value: string) => setForm((current) => ({ ...current, [key]: value }));
 
-  const saveCar = async () => {
+  const save = async () => {
     const price = Number(form.price_per_day);
     const seats = form.seats.trim() ? Number(form.seats) : null;
     if (!userId || !form.brand.trim() || !form.model.trim() || !form.location.trim() || !Number.isFinite(price) || price <= 0) {
@@ -122,160 +91,184 @@ export default function OwnerCarsScreen() {
       Alert.alert('Check car details', 'Seat count must be a positive whole number.');
       return;
     }
-
     setSaving(true);
     const payload = {
-      brand: form.brand.trim(),
-      model: form.model.trim(),
-      price_per_day: price,
-      location: form.location.trim(),
-      postal_code: form.postal_code.trim() || null,
-      description: form.description.trim() || null,
-      seats,
-      car_type: form.car_type.trim() || null,
+      brand: form.brand.trim(), model: form.model.trim(), price_per_day: price,
+      location: form.location.trim(), postal_code: form.postal_code.trim() || null,
+      description: form.description.trim() || null, seats, car_type: form.car_type.trim() || null,
     };
-
-    const result = editingCar
-      ? await supabase.from('cars').update(payload).eq('id', editingCar.id).eq('owner_id', userId).select('id').single()
+    const result = editing
+      ? await supabase.from('cars').update(payload).eq('id', editing.id).eq('owner_id', userId).select('id').single()
       : await supabase.from('cars').insert({ ...payload, owner_id: userId, status: 'Available' }).select('id').single();
-
-    setSaving(false);
     if (result.error) {
+      setSaving(false);
       Alert.alert('Unable to save car', result.error.message);
       return;
     }
+    setVisible(false);
+    try {
+      const carId = result.data.id;
+      const uploaded = await Promise.all(images.map(async (image, index) => {
+        const path = await uploadPickedImage('car-images', `${carId}/${Date.now()}_${index}.${imageExtension(image)}`, image);
+        const { data } = supabase.storage.from('car-images').getPublicUrl(path);
+        return { car_id: carId, image_url: data.publicUrl, is_primary: false };
+      }));
+      let newImageIds: string[] = [];
+      if (uploaded.length) {
+        const { data: inserted, error: imageError } = await supabase.from('car_images')
+          .insert(uploaded).select('id');
+        if (imageError) throw imageError;
+        newImageIds = (inserted ?? []).map((image) => image.id);
+      }
 
-    setModalVisible(false);
-    await loadCars();
-  };
+      let coverId: string | null = null;
+      if (coverSelection?.startsWith('existing:')) {
+        coverId = coverSelection.slice('existing:'.length);
+      } else if (coverSelection?.startsWith('new:')) {
+        const coverIndex = Number(coverSelection.slice('new:'.length));
+        coverId = Number.isInteger(coverIndex) ? newImageIds[coverIndex] ?? null : null;
+      }
 
-  const toggleCarStatus = async (car: Car) => {
-    if (!userId) return;
-    const status = car.status === 'Available' ? 'Unavailable' : 'Available';
-    const { error: updateError } = await supabase
-      .from('cars')
-      .update({ status })
-      .eq('id', car.id)
-      .eq('owner_id', userId)
-      .select('id')
-      .single();
-
-    if (updateError) {
-      Alert.alert('Unable to update car', updateError.message);
-      return;
+      if (coverId) {
+        const { error: clearError } = await supabase.from('car_images')
+          .update({ is_primary: false }).eq('car_id', carId);
+        if (clearError) throw clearError;
+        const { error: coverError } = await supabase.from('car_images')
+          .update({ is_primary: true }).eq('car_id', carId).eq('id', coverId);
+        if (coverError) throw coverError;
+      }
+    } catch (uploadError) {
+      Alert.alert('Listing saved; image upload failed', uploadError instanceof Error ? uploadError.message : 'Please try again.');
     }
-    await loadCars();
+    setSaving(false);
+    setImages([]);
+    setCoverSelection(null);
+    await load();
   };
 
-  const deleteCar = (car: Car) => {
-    Alert.alert('Delete car listing?', `${car.brand} ${car.model} will be removed.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          if (!userId) return;
-          const { error: deleteError } = await supabase
-            .from('cars')
-            .delete()
-            .eq('id', car.id)
-            .eq('owner_id', userId)
-            .select('id')
-            .single();
-          if (deleteError) {
-            Alert.alert('Unable to delete car', deleteError.message);
-            return;
-          }
-          await loadCars();
-        },
-      },
-    ]);
+  const pickImages = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: 8, quality: 0.8 });
+    if (!result.canceled) {
+      const selected = result.assets.slice(0, 8);
+      setImages(selected);
+      setCoverSelection((current) => {
+        if (current?.startsWith('existing:')) return current;
+        const index = current?.startsWith('new:') ? Number(current.slice('new:'.length)) : -1;
+        return selected.length ? `new:${Number.isInteger(index) && index >= 0 && index < selected.length ? index : 0}` : null;
+      });
+    }
   };
 
-  const refresh = async () => {
-    setRefreshing(true);
-    await loadCars();
+  const toggleStatus = async (car: Car) => {
+    if (!userId) return;
+    const { error: result } = await supabase.from('cars').update({ status: car.status === 'Available' ? 'Unavailable' : 'Available' })
+      .eq('id', car.id).eq('owner_id', userId);
+    if (result) Alert.alert('Unable to update car', result.message);
+    else await load();
   };
+
+  const deleteCar = (car: Car) => Alert.alert('Delete car listing?', `${car.brand} ${car.model} will be removed.`, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete', style: 'destructive', onPress: async () => {
+      if (!userId) return;
+      const { error: result } = await supabase.from('cars').delete().eq('id', car.id).eq('owner_id', userId);
+      if (result) Alert.alert('Unable to delete car', result.message);
+      else await load();
+    } },
+  ]);
 
   return (
-    <View style={styles.page}>
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#16a8e3" />}
-      >
-        <View style={styles.header}>
+    <View className="flex-1 bg-slate-50">
+      <ScrollView className="flex-1" contentContainerClassName="px-4 pt-5 pb-10"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor="#16a8e3" />}>
+        <View className="mb-5 flex-row items-center justify-between">
           <View>
-            <Text style={styles.eyebrow}>YOUR FLEET</Text>
-            <Text style={styles.title}>My cars</Text>
-            <Text style={styles.subtitle}>{cars.length} {cars.length === 1 ? 'listing' : 'listings'}</Text>
+            <Text className="text-xs font-extrabold tracking-widest text-sky-600">YOUR FLEET</Text>
+            <Text className="mt-1 text-2xl font-extrabold text-slate-900">My cars</Text>
+            <Text className="mt-1 text-xs text-slate-500">{cars.length} {cars.length === 1 ? 'listing' : 'listings'}</Text>
           </View>
-          <Pressable style={styles.addButton} onPress={openNewCar}>
-            <Text style={styles.addButtonText}>+ Add car</Text>
-          </Pressable>
+          <Pressable onPress={openNew} className="rounded-xl bg-sky-500 px-4 py-3"><Text className="text-sm font-bold text-white">+ Add car</Text></Pressable>
         </View>
-
-        {error && <Text style={styles.error}>{error}</Text>}
-        {loading ? (
-          <ActivityIndicator size="large" color="#16a8e3" style={styles.loader} />
-        ) : cars.length === 0 ? (
-          <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>No cars listed yet</Text>
-            <Text style={styles.emptyText}>
-              Add a listing to start receiving rental requests. Cars only appear here when their owner ID matches your signed-in account.
-            </Text>
-            <Pressable style={styles.primaryButton} onPress={openNewCar}>
-              <Text style={styles.primaryButtonText}>Create first listing</Text>
-            </Pressable>
-          </View>
-        ) : (
-          cars.map((car) => (
-            <View key={car.id} style={styles.carCard}>
-              <Pressable onPress={() => router.push(`/(protected)/car/${car.id}`)}>
-                <View style={styles.carTop}>
-                  <View style={styles.carText}>
-                    <Text style={styles.carName}>{car.brand} {car.model}</Text>
-                    <Text style={styles.location}>{car.location}</Text>
-                  </View>
-                  <Text style={[styles.status, car.status === 'Available' ? styles.available : styles.unavailable]}>
-                    {car.status}
-                  </Text>
+        {!!error && <Text className="mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</Text>}
+        {loading ? <ActivityIndicator className="mt-10" color="#16a8e3" /> : cars.length ? cars.map((car) => (
+          <View key={car.id} className="mb-3 rounded-2xl bg-white p-4">
+            <Pressable onPress={() => router.push(`/(protected)/car/${car.id}`)}>
+              {car.car_images?.[0]?.image_url && <Image source={{ uri: car.car_images.find((image) => image.is_primary)?.image_url ?? car.car_images[0].image_url }} className="mb-3 h-40 w-full rounded-xl bg-slate-100" resizeMode="cover" />}
+              <View className="flex-row items-start justify-between">
+                <View className="flex-1 pr-3">
+                  <Text className="text-base font-extrabold text-slate-900">{car.brand} {car.model}</Text>
+                  <Text className="mt-1 text-xs text-slate-500">{car.location}</Text>
                 </View>
-                <Text style={styles.price}>{Number(car.price_per_day).toLocaleString()} MMK <Text style={styles.perDay}>/ day</Text></Text>
-                {!!car.description && <Text numberOfLines={2} style={styles.description}>{car.description}</Text>}
-              </Pressable>
-              <View style={styles.actions}>
-                <ActionButton label="Edit" onPress={() => openEditCar(car)} />
-                <ActionButton
-                  label={car.status === 'Available' ? 'Pause listing' : 'Make available'}
-                  onPress={() => void toggleCarStatus(car)}
-                />
-                <ActionButton label="Delete" destructive onPress={() => deleteCar(car)} />
+                <Text className={`rounded-full px-3 py-1 text-xs font-bold ${car.status === 'Available' ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>{car.status}</Text>
               </View>
+              <Text className="mt-3 text-base font-extrabold text-slate-900">{Number(car.price_per_day).toLocaleString()} MMK <Text className="text-xs font-medium text-slate-500">/ day</Text></Text>
+              {!!car.description && <Text numberOfLines={2} className="mt-2 text-xs leading-5 text-slate-500">{car.description}</Text>}
+            </Pressable>
+            <View className="mt-4 flex-row flex-wrap gap-2">
+              <Action label="Edit" onPress={() => openEdit(car)} />
+              <Action label={car.status === 'Available' ? 'Pause listing' : 'Make available'} onPress={() => void toggleStatus(car)} />
+              <Action label="Delete" destructive onPress={() => deleteCar(car)} />
             </View>
-          ))
+          </View>
+        )) : (
+          <View className="mt-2 rounded-2xl bg-white p-5">
+            <Text className="text-base font-extrabold text-slate-900">No cars listed yet</Text>
+            <Text className="mt-2 text-sm leading-5 text-slate-500">Add a listing to start receiving rental requests.</Text>
+            <Pressable onPress={openNew} className="mt-4 items-center rounded-xl bg-sky-500 py-3"><Text className="font-bold text-white">Create first listing</Text></Pressable>
+          </View>
         )}
       </ScrollView>
-
-      <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modal}>
+      <Modal visible={visible} animationType="slide" transparent onRequestClose={() => setVisible(false)}>
+        <View className="flex-1 justify-end bg-black/40">
+          <View className="max-h-[92%] rounded-t-3xl bg-white p-5">
             <ScrollView keyboardShouldPersistTaps="handled">
-              <Text style={styles.modalTitle}>{editingCar ? 'Edit listing' : 'Add a car'}</Text>
-              <Field label="Brand" value={form.brand} onChangeText={(brand) => setForm({ ...form, brand })} placeholder="Toyota" />
-              <Field label="Model" value={form.model} onChangeText={(model) => setForm({ ...form, model })} placeholder="Vios 2022" />
-              <Field label="Daily price (MMK)" value={form.price_per_day} onChangeText={(price_per_day) => setForm({ ...form, price_per_day })} placeholder="45000" keyboardType="numeric" />
-              <Field label="Location" value={form.location} onChangeText={(location) => setForm({ ...form, location })} placeholder="Yangon, Hlaing Township" />
-              <Field label="Postal code" value={form.postal_code} onChangeText={(postal_code) => setForm({ ...form, postal_code })} placeholder="11051" />
-              <Field label="Seats" value={form.seats} onChangeText={(seats) => setForm({ ...form, seats })} placeholder="5" keyboardType="numeric" />
-              <Field label="Vehicle type" value={form.car_type} onChangeText={(car_type) => setForm({ ...form, car_type })} placeholder="Sedan, SUV, Van..." />
-              <Field label="Description" value={form.description} onChangeText={(description) => setForm({ ...form, description })} placeholder="Describe the car" multiline />
-              <View style={styles.modalActions}>
-                <Pressable style={styles.cancelButton} onPress={() => setModalVisible(false)}>
-                  <Text style={styles.cancelText}>Cancel</Text>
-                </Pressable>
-                <Pressable style={[styles.primaryButton, saving && styles.disabled]} onPress={() => void saveCar()} disabled={saving}>
-                  <Text style={styles.primaryButtonText}>{saving ? 'Saving…' : 'Save listing'}</Text>
-                </Pressable>
+              <Text className="mb-4 text-xl font-extrabold text-slate-900">{editing ? 'Edit listing' : 'Add a car'}</Text>
+              <TextInput className={input} placeholder="Brand" value={form.brand} onChangeText={(value) => set('brand', value)} />
+              <TextInput className={input} placeholder="Model" value={form.model} onChangeText={(value) => set('model', value)} />
+              <TextInput className={input} placeholder="Daily price (MMK)" keyboardType="numeric" value={form.price_per_day} onChangeText={(value) => set('price_per_day', value)} />
+              <TextInput className={input} placeholder="Location" value={form.location} onChangeText={(value) => set('location', value)} />
+              <TextInput className={input} placeholder="Postal code" value={form.postal_code} onChangeText={(value) => set('postal_code', value)} />
+              <TextInput className={input} placeholder="Seats" keyboardType="numeric" value={form.seats} onChangeText={(value) => set('seats', value)} />
+              <TextInput className={input} placeholder="Vehicle type" value={form.car_type} onChangeText={(value) => set('car_type', value)} />
+              <TextInput className={`${input} min-h-20`} placeholder="Description" multiline value={form.description} onChangeText={(value) => set('description', value)} />
+              {!!editing?.car_images?.length && (
+                <View className="mb-3">
+                  <Text className="mb-2 text-sm font-bold text-slate-700">Existing photos</Text>
+                  <View className="flex-row flex-wrap gap-2">
+                    {editing.car_images.map((image) => {
+                      const selected = coverSelection === `existing:${image.id}`;
+                      return (
+                        <Pressable key={image.id} onPress={() => setCoverSelection(`existing:${image.id}`)} className={`rounded-xl border p-1 ${selected ? 'border-sky-500 bg-sky-50' : 'border-slate-200 bg-white'}`}>
+                          <Image source={{ uri: image.image_url }} className="h-20 w-24 rounded-lg bg-slate-100" resizeMode="cover" />
+                          <Text className={`mt-1 text-center text-[10px] font-bold ${selected ? 'text-sky-700' : 'text-slate-500'}`}>{selected ? 'Cover photo' : 'Set as cover'}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+              <Pressable onPress={() => void pickImages()} className="mb-3 rounded-xl bg-sky-50 px-3 py-3">
+                <Text className="text-center text-sm font-bold text-sky-700">{images.length ? `${images.length} new photos selected` : 'Add car photos (up to 8)'}</Text>
+              </Pressable>
+              {!!images.length && (
+                <View className="mb-3">
+                  <Text className="mb-2 text-sm font-bold text-slate-700">New photos</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {images.map((image, index) => {
+                      const selected = coverSelection === `new:${index}`;
+                      return (
+                        <Pressable key={`${image.uri}-${index}`} onPress={() => setCoverSelection(`new:${index}`)} className={`mr-2 rounded-xl border p-1 ${selected ? 'border-sky-500 bg-sky-50' : 'border-slate-200 bg-white'}`}>
+                          <Image source={{ uri: image.uri }} className="h-20 w-24 rounded-lg bg-slate-100" resizeMode="cover" />
+                          <Text className={`mt-1 text-center text-[10px] font-bold ${selected ? 'text-sky-700' : 'text-slate-500'}`}>{selected ? 'Cover photo' : 'Set as cover'}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
+              <View className="mb-3 flex-row justify-end gap-3">
+                <Pressable onPress={() => setVisible(false)} className="rounded-xl px-4 py-3"><Text className="font-bold text-slate-600">Cancel</Text></Pressable>
+                <Pressable disabled={saving} onPress={() => void save()} className="rounded-xl bg-sky-500 px-5 py-3"><Text className="font-bold text-white">{saving ? 'Saving…' : 'Save listing'}</Text></Pressable>
               </View>
             </ScrollView>
           </View>
@@ -285,93 +278,8 @@ export default function OwnerCarsScreen() {
   );
 }
 
-function Field({
-  label,
-  value,
-  onChangeText,
-  placeholder,
-  keyboardType = 'default',
-  multiline = false,
-}: {
-  label: string;
-  value: string;
-  onChangeText: (value: string) => void;
-  placeholder: string;
-  keyboardType?: 'default' | 'numeric';
-  multiline?: boolean;
-}) {
-  return (
-    <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}</Text>
-      <TextInput
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
-        placeholderTextColor="#9aa7af"
-        keyboardType={keyboardType}
-        multiline={multiline}
-        style={[styles.input, multiline && styles.multiline]}
-      />
-    </View>
-  );
+function Action({ label, onPress, destructive = false }: { label: string; onPress: () => void; destructive?: boolean }) {
+  return <Pressable onPress={onPress} className={`rounded-lg border px-3 py-2 ${destructive ? 'border-red-100' : 'border-slate-200'}`}>
+    <Text className={`text-xs font-bold ${destructive ? 'text-red-600' : 'text-sky-700'}`}>{label}</Text>
+  </Pressable>;
 }
-
-function ActionButton({
-  label,
-  onPress,
-  destructive = false,
-}: {
-  label: string;
-  onPress: () => void;
-  destructive?: boolean;
-}) {
-  return (
-    <Pressable style={styles.actionButton} onPress={onPress}>
-      <Text style={[styles.actionText, destructive && styles.destructiveText]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#f5f8fb' },
-  content: { padding: 18, paddingBottom: 36 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 },
-  eyebrow: { color: '#16a8e3', fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
-  title: { color: '#13212b', fontSize: 26, fontWeight: '800', marginTop: 4 },
-  subtitle: { color: '#71808a', fontSize: 12, marginTop: 4 },
-  addButton: { backgroundColor: '#16a8e3', borderRadius: 11, paddingVertical: 11, paddingHorizontal: 14 },
-  addButtonText: { color: '#fff', fontSize: 13, fontWeight: '800' },
-  error: { color: '#b42318', backgroundColor: '#feeceb', padding: 12, borderRadius: 10, marginBottom: 12 },
-  loader: { marginTop: 48 },
-  empty: { backgroundColor: '#fff', borderRadius: 16, padding: 20, marginTop: 12 },
-  emptyTitle: { fontSize: 17, color: '#13212b', fontWeight: '800' },
-  emptyText: { color: '#71808a', fontSize: 13, lineHeight: 19, marginTop: 8 },
-  primaryButton: { backgroundColor: '#16a8e3', borderRadius: 11, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center', marginTop: 14 },
-  primaryButtonText: { color: '#fff', fontWeight: '800', fontSize: 13 },
-  carCard: { backgroundColor: '#fff', padding: 15, borderRadius: 16, marginBottom: 12, elevation: 1 },
-  carTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  carText: { flex: 1, marginRight: 8 },
-  carName: { color: '#13212b', fontWeight: '800', fontSize: 16 },
-  location: { color: '#71808a', fontSize: 12, marginTop: 5 },
-  status: { fontSize: 10, fontWeight: '800', borderRadius: 12, overflow: 'hidden', paddingHorizontal: 9, paddingVertical: 5 },
-  available: { color: '#147a48', backgroundColor: '#e5f6ed' },
-  unavailable: { color: '#7c5a17', backgroundColor: '#fff4d6' },
-  price: { color: '#13212b', fontSize: 15, fontWeight: '800', marginTop: 12 },
-  perDay: { color: '#82919a', fontSize: 11, fontWeight: '500' },
-  description: { color: '#71808a', fontSize: 12, lineHeight: 18, marginTop: 7 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
-  actionButton: { borderWidth: 1, borderColor: '#dce5eb', borderRadius: 9, paddingVertical: 8, paddingHorizontal: 11 },
-  actionText: { color: '#217ca0', fontSize: 11, fontWeight: '700' },
-  destructiveText: { color: '#b42318' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.42)', justifyContent: 'flex-end' },
-  modal: { maxHeight: '92%', backgroundColor: '#fff', borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20 },
-  modalTitle: { color: '#13212b', fontSize: 20, fontWeight: '800', marginBottom: 12 },
-  field: { marginBottom: 11 },
-  fieldLabel: { color: '#52636e', fontSize: 12, fontWeight: '700', marginBottom: 5 },
-  input: { borderWidth: 1, borderColor: '#dce5eb', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: '#13212b', fontSize: 14 },
-  multiline: { minHeight: 76, textAlignVertical: 'top' },
-  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 8, marginBottom: 10 },
-  cancelButton: { padding: 12 },
-  cancelText: { color: '#52636e', fontWeight: '700' },
-  disabled: { opacity: 0.6 },
-});

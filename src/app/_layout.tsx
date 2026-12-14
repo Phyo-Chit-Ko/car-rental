@@ -1,8 +1,8 @@
 import { GluestackUIProvider } from '@/components/ui/gluestack-ui-provider';
-import { useColorScheme } from '@/hooks/use-color-scheme';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { useAuthStore } from '@/store/useAuthStore';
-import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import { useChatStore } from '@/store/useChatStore';
+import { DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Notifications from 'expo-notifications';
 import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
@@ -29,7 +29,6 @@ export const unstable_settings = {
 };
 
 export default function RootLayout() {
-  const colorScheme = useColorScheme();
   const { initialize, isLoading, session } = useAuthStore();
   const segments = useSegments();
   const router = useRouter();
@@ -38,20 +37,34 @@ export default function RootLayout() {
 
   useEffect(() => {
     initialize();
-  }, []);
+  }, [initialize]);
 
   useEffect(() => {
     if (session?.user) {
       registerForPushNotificationsAsync();
     }
-  }, [session?.user]);
+  }, [registerForPushNotificationsAsync, session?.user]);
+
+  useEffect(() => {
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data;
+      if (data?.type === 'chat' && typeof data.senderId === 'string') {
+        router.push(`/messages/${data.senderId}`);
+      } else if (typeof data?.referenceId === 'string' && data.type === 'booking_update') {
+        router.push(`/(protected)/booking/${data.referenceId}`);
+      } else if (data?.type === 'message') {
+        router.push('/(protected)/(home)/notifications');
+      }
+    });
+    return () => subscription.remove();
+  }, [router]);
 
   useEffect(() => {
     Notifications.setNotificationHandler({
       handleNotification: async (notification) => {
         const segmentNames = segments as readonly string[];
         const isMessagesFeature = segmentNames.includes('messages');
-        const activeChatId = segments.length > 1 ? segments[segments.length - 1] : null;
+        const activeChatId = useChatStore.getState().activePartnerId;
         const senderId = notification.request.content.data?.senderId;
         const isChattingWithSender = isMessagesFeature && activeChatId === senderId;
 
@@ -75,16 +88,17 @@ export default function RootLayout() {
       router.replace('/auth/login');
     } else if (session) {
       const inCompleteProfile = segments.join('/') === 'auth/complete-profile';
+      const inPasswordRecovery = segments.join('/') === 'auth/reset-password';
 
-      if (!inCompleteProfile && (inAuthGroup || segments[0] === undefined)) {
+      if (!inCompleteProfile && !inPasswordRecovery && (inAuthGroup || segments[0] === undefined)) {
         router.replace('/(protected)/(tabs)');
       }
     }
-  }, [session, isLoading, segments, rootNavigationState?.key]);
+  }, [session, isLoading, segments, rootNavigationState?.key, router]);
 
   if (isLoading) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+      <View className="flex-1 items-center justify-center bg-white">
         <ActivityIndicator size="large" />
       </View>
     );
@@ -93,13 +107,13 @@ export default function RootLayout() {
   return (
     <QueryClientProvider client={queryClient}>
       <GluestackUIProvider mode="light">
-        <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+        <ThemeProvider value={DefaultTheme}>
           <Stack>
             <Stack.Screen name="index" options={{ headerShown: false }} />
             <Stack.Screen name="(protected)" options={{ headerShown: false }} />
             <Stack.Screen name="auth" options={{ headerShown: false }} />
           </Stack>
-          <StatusBar style="auto" />
+          <StatusBar style="dark" />
         </ThemeProvider>
       </GluestackUIProvider>
     </QueryClientProvider>

@@ -1,82 +1,61 @@
-import postgres from "postgres";
+import postgres from 'postgres';
 
-const DB_URL = Deno.env.get("SUPABASE_DB_URL")!;
-const sql = postgres(DB_URL);
+const databaseUrl = Deno.env.get('SUPABASE_DB_URL');
+const automationSecret = Deno.env.get('AUTOMATION_SECRET');
+
+if (!databaseUrl) throw new Error('SUPABASE_DB_URL is required');
+const sql = postgres(databaseUrl);
 
 Deno.serve(async (req: Request) => {
-  if (req.method !== "POST") {
-    return new Response("Method not allowed", { status: 405 });
+  if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
+  if (!automationSecret || automationSecret.length < 32) {
+    return new Response('Automation secret is not configured', { status: 503 });
+  }
+  if (req.headers.get('authorization') !== `Bearer ${automationSecret}`) {
+    return new Response('Unauthorized', { status: 401 });
   }
 
   try {
+    // The SQL function updates bookings and creates reports/notifications atomically.
     const changedBookings = await sql`select * from public.auto_update_daily_bookings_status()`;
-
-    if (changedBookings.length < 1) {
-      return new Response(
-        JSON.stringify({ ok: true, message: "No bookings from yesterday needed updates." }),
-        { headers: { "Content-Type": "application/json" } }
-      );
-    }
-
-    const rejectedBookings = changedBookings.filter((b: any) => b.new_status === 'rejected');
-    const completedBookings = changedBookings.filter((b: any) => b.new_status === 'completed');
-
-    if (completedBookings.length > 0) {
-      const bookingsByOwner: Record<string, string[]> = {};
-      
-      for (const booking of completedBookings) {
-        if (!booking.owner_id) {
-          console.error(`Missing owner_id for booking ${booking.booking_id}`);
-          continue;
-        }
-        if (!bookingsByOwner[booking.owner_id]) {
-          bookingsByOwner[booking.owner_id] = [];
-        }
-        bookingsByOwner[booking.owner_id].push(booking.booking_id);
-      }
-
-      for (const [ownerId, bookingIds] of Object.entries(bookingsByOwner)) {
-        const totalCompleted = bookingIds.length;
-        const messageBody = `${totalCompleted} of your bookings ended yesterday and are marked completed.`;
-        const idsJson = JSON.stringify(bookingIds);
-
-        await sql`
-          insert into public.daily_reports (owner_id, total_completed, booking_ids, status, created_at)
-          values (
-            ${ownerId}::uuid, 
-            ${totalCompleted}::int,
-            ${idsJson}::jsonb,
-            'completed',
-            NOW()
-          )
-        `;
-
-        await sql`
-          insert into public.notifications (receiver_id, sender_id, reference_id, title, body, type)
-          values (
-            ${ownerId}::uuid,
-            ${ownerId}::uuid,
-            ${bookingIds[0]}::uuid,
-            'Daily Booking Report',
-            ${messageBody},
-            'system'
-          )
-        `;
+    for (const booking of changedBookings) {
+      if (!booking.customer_id) continue;
+      const title = booking.new_status === 'rejected' ? 'Booking request expired' : 'Rental completed';
+      const body = booking.new_status === 'rejected'
+        ? 'Your request was not approved before the rental start date.'
+        : 'Your rental ended yesterday and is now marked complete.';
+      const [recipient] = await sql`
+        select expo_push_token from public.profiles where id = ${booking.customer_id}::uuid
+      `;
+      if (!recipient?.expo_push_token) continue;
+      try {
+        await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            to: recipient.expo_push_token,
+            sound: 'default',
+            title,
+            body,
+            data: { type: 'booking_update', referenceId: booking.booking_id },
+          }),
+        });
+      } catch (error) {
+        console.error(`Push delivery failed for booking ${booking.booking_id}:`, error);
       }
     }
 
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        message: `Successfully updated ${rejectedBookings.length} to rejected, ${completedBookings.length} to completed.`,
-      }),
-      { headers: { "Content-Type": "application/json" } }
-    );
-  } catch (error: any) {
-    console.error(error);
-    return new Response(
-      JSON.stringify({ error: error.message }),
-      { status: 400, headers: { "Content-Type": "application/json" } }
-    );
+    return new Response(JSON.stringify({
+      ok: true,
+      updated: changedBookings.length,
+      message: `Processed ${changedBookings.length} booking status change(s).`,
+    }), { headers: { 'Content-Type': 'application/json' } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Daily booking automation failed';
+    console.error(message);
+    return new Response(JSON.stringify({ error: message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 });

@@ -22,24 +22,31 @@ interface Conversation {
 interface ChatState {
   conversations: Conversation[];
   messages: Message[];
+  activePartnerId: string | null;
   isLoadingConversations: boolean;
   isLoadingMessages: boolean;
+  conversationError: string | null;
+  messageError: string | null;
   fetchConversations: (userId: string) => Promise<void>;
   fetchMessages: (userId: string, partnerId: string) => Promise<void>;
-  sendMessage: (senderId: string, receiverId: string, content: string) => Promise<void>;
+  sendMessage: (senderId: string, receiverId: string, content: string) => Promise<boolean>;
   markAsRead: (userId: string, partnerId: string) => Promise<void>;
   subscribeToMessages: (userId: string) => () => void;
   addIncomingMessage: (message: Message) => void;
+  setActivePartnerId: (partnerId: string | null) => void;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
   messages: [],
+  activePartnerId: null,
   isLoadingConversations: false,
   isLoadingMessages: false,
+  conversationError: null,
+  messageError: null,
 
   fetchConversations: async (userId: string) => {
-    set({ isLoadingConversations: true });
+    set({ isLoadingConversations: true, conversationError: null });
     const { data: allMessages, error } = await supabase
       .from('messages')
       .select('*')
@@ -47,7 +54,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       .order('created_at', { ascending: false });
 
     if (error || !allMessages) {
-      set({ isLoadingConversations: false });
+      set({ isLoadingConversations: false, conversationError: error?.message ?? 'Could not load messages.' });
       return;
     }
 
@@ -64,7 +71,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     const partnerIds = Array.from(conversationMap.keys());
     const { data: profiles } = await supabase
-      .from('profiles')
+      .from('public_profiles')
       .select('id, full_name, avatar_url')
       .in('id', partnerIds);
 
@@ -86,13 +93,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   fetchMessages: async (userId: string, partnerId: string) => {
-    set({ isLoadingMessages: true });
-    const { data } = await supabase
+    set({ isLoadingMessages: true, messageError: null, messages: [] });
+    const { data, error } = await supabase
       .from('messages')
       .select('*')
       .or(`and(sender_id.eq.${userId},receiver_id.eq.${partnerId}),and(sender_id.eq.${partnerId},receiver_id.eq.${userId})`)
       .order('created_at', { ascending: true });
-    set({ messages: data || [], isLoadingMessages: false });
+    set({ messages: data || [], isLoadingMessages: false, messageError: error?.message ?? null });
   },
 
   sendMessage: async (senderId: string, receiverId: string, content: string) => {
@@ -103,24 +110,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
       .single();
 
     if (error) {
-      console.error('Failed to send message:', error.message);
-      return;
+      set({ messageError: error.message });
+      return false;
     }
 
     if (data) {
       set(state => ({ messages: [...state.messages, data] }));
+      set({ messageError: null });
     }
 
-    const [receiverRes, senderRes] = await Promise.all([
-      supabase.from('profiles').select('expo_push_token').eq('id', receiverId).single(),
-      supabase.from('profiles').select('full_name').eq('id', senderId).single(),
-    ]);
-
-    const pushToken = receiverRes.data?.expo_push_token;
-    const senderName = senderRes.data?.full_name || 'Someone';
+    const { data: senderProfile } = await supabase.from('public_profiles').select('full_name').eq('id', senderId).single();
+    const senderName = senderProfile?.full_name || 'Someone';
 
     if (data) {
-      await supabase.from('notifications').insert({
+      const { error: notificationError } = await supabase.from('notifications').insert({
         receiver_id: receiverId,
         sender_id: senderId,
         reference_id: data.id,
@@ -128,30 +131,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         body: content,
         type: 'message',
       });
+      if (!notificationError) {
+        await supabase.functions.invoke('send-user-notification', {
+          body: { kind: 'message', referenceId: data.id },
+        });
+      }
     }
-
-    if (pushToken) {
-      const response = await fetch('https://exp.host/--/api/v2/push/send', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Accept-encoding': 'gzip, deflate',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          to: pushToken,
-          sound: 'default',
-          title: `New message from ${senderName}`,
-          body: content,
-          data: { senderId, type: 'chat' },
-        }),
-      });
-
-      const result = await response.json();
-      console.log('Expo Push API Result:', JSON.stringify(result, null, 2));
-    } else {
-      console.log('Skipping push notification: No receiver token found');
-    }
+    return true;
   },
 
   markAsRead: async (userId: string, partnerId: string) => {
@@ -161,6 +147,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       .eq('sender_id', partnerId)
       .eq('receiver_id', userId)
       .eq('is_read', false);
+    set(state => ({
+      messages: state.messages.map(message =>
+        message.sender_id === partnerId && message.receiver_id === userId
+          ? { ...message, is_read: true }
+          : message
+      ),
+      conversations: state.conversations.map(conversation =>
+        conversation.partner_id === partnerId ? { ...conversation, unread_count: 0 } : conversation
+      ),
+    }));
   },
 
   subscribeToMessages: (userId: string) => {
@@ -169,7 +165,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${userId}` },
-        (payload) => get().addIncomingMessage(payload.new as Message)
+        (payload) => {
+          const message = payload.new as Message;
+          get().addIncomingMessage(message);
+          if (get().activePartnerId === message.sender_id) void get().markAsRead(userId, message.sender_id);
+          void get().fetchConversations(userId);
+        }
       )
       .subscribe();
     return () => supabase.removeChannel(channel);
@@ -179,9 +180,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set(state => {
       const cur = state.messages;
       const inCurrent =
-        cur.length > 0 &&
-        (cur[0].sender_id === message.sender_id || cur[0].receiver_id === message.sender_id);
+        state.activePartnerId === message.sender_id ||
+        (cur.length > 0 && (cur[0].sender_id === message.sender_id || cur[0].receiver_id === message.sender_id));
       return { messages: inCurrent ? [...cur, message] : cur };
     });
   },
+
+  setActivePartnerId: (partnerId: string | null) => set({ activePartnerId: partnerId }),
 }));

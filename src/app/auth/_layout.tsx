@@ -7,6 +7,7 @@ export default function AuthLayout() {
       <Stack.Screen name="signup" />
       <Stack.Screen name="verify" />
       <Stack.Screen name="complete-profile" />
+      <Stack.Screen name="reset-password" />
     </Stack>
   );
 }

@@ -1,0 +1,7 @@
+project_id = "car-rental-practice"
+
+[functions.notify-bookings]
+verify_jwt = false
+
+[functions.send-user-notification]
+verify_jwt = true

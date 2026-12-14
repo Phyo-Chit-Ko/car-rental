@@ -23,10 +23,14 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async () => {
+    if (!email.trim() || !password) {
+      Alert.alert('Sign in details required', 'Enter your email and password.');
+      return;
+    }
     setLoading(true);
 
     const { error } = await supabase.auth.signInWithPassword({
-      email,
+      email: email.trim().toLowerCase(),
       password,
     });
 
@@ -37,6 +41,20 @@ export default function LoginScreen() {
     }
 
     setLoading(false);
+  };
+
+  const handleForgotPassword = async () => {
+    if (!email.trim()) {
+      Alert.alert('Email required', 'Enter your email address first.');
+      return;
+    }
+    setLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+      redirectTo: AuthSession.makeRedirectUri({ path: 'auth/reset-password' }),
+    });
+    setLoading(false);
+    Alert.alert(error ? 'Unable to send reset email' : 'Check your email',
+      error?.message ?? 'If an account exists for this address, a password reset link has been sent.');
   };
 
   const handleGoogleLogin = async () => {
@@ -136,7 +154,7 @@ export default function LoginScreen() {
             </Input>
           </FormControl>
 
-          <Text className="text-brand-700 font-extrabold text-[13px] self-end mt-1 mb-2">
+          <Text onPress={() => void handleForgotPassword()} className="text-brand-700 font-extrabold text-[13px] self-end mt-1 mb-2">
             Forgot Password?
           </Text>
 
